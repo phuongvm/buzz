@@ -47,8 +47,6 @@ Full checklist prose: [docs/agent-reference/quality-gates-and-gotchas.md](docs/a
 - Before reviewing, read [VISION.md](VISION.md), the `VISION_*.md` docs for the affected surface, and the PR's stated goal and linked
   issue. Review the change against what it is trying to do.
 - Check the change against the [Review-Proven Rules](#review-proven-rules): the defects reviewers and load tests here find most often.
-- For mobile changes, and relay or push-gateway behavior the mobile app relies
-  on, also review against [mobile/REVIEWING.md](mobile/REVIEWING.md).
 - Judge minimalism, elegance, and correctness, aiming for 9/10 on each. A score
   below 9 names the concrete defect and the fix.
 - Recommend blocking only for concrete correctness, security, or agreed-contract
@@ -63,20 +61,20 @@ Full checklist prose: [docs/agent-reference/quality-gates-and-gotchas.md](docs/a
 
 ## Open-source boundary
 
-This repository is public (`block/buzz`). Never commit Block-internal values or functionality: `bb-block` hosts (`block.builderlab.xyz`, `buzz.block.builderlab.xyz`, `*.communities.block.xyz`), private GitHub orgs/repos, org SSH users, internal hosts, cloud accounts/IAM roles/buckets, internal ticket keys, `go/` links, internal Slack channels, or real employees' names/personal setups (public Builderlab `app.builderlab.xyz` / `*.communities.builderlab.xyz` is fine; use `example.org` / `example-org` / fictional names in tests and docs). Every feature and extension point here must be generic across operators/distributors — distributor-specific settings or Block-only features belong in external release/deployment config or private plugins without naming or special-casing any organization. Violations are blocking review findings. Full boundary guidance: [docs/agent-reference/quality-gates-and-gotchas.md](docs/agent-reference/quality-gates-and-gotchas.md#open-source-boundary).
+This repository is public (`block/buzz`). Never commit Block-internal values or functionality: `bb-block` hosts (`block.builderlab.xyz`, `buzz.block.builderlab.xyz`, `*.communities.block.xyz`), private GitHub orgs/repos, org SSH users, internal hosts, cloud accounts/IAM roles/buckets, internal ticket keys, `go/` links, internal Slack channels, or real employees' names/personal setups (public Builderlab `app.builderlab.xyz` / `*.communities.builderlab.xyz` is fine; use `example.org` / `example-org` / fictional names in tests and docs). Every feature and extension point here must be generic across operators/distributors — distributor-specific settings or Block-only features belong in external release/deployment config or private plugins without naming or special-casing any organization. The same applies to issues, PR text, commit messages, and reviews (no quotes, links, or attributions from internal discussions). Violations are blocking review findings. Full boundary guidance: [docs/agent-reference/quality-gates-and-gotchas.md](docs/agent-reference/quality-gates-and-gotchas.md#open-source-boundary).
 
-## Ecosystem
+## Where Buzz lives
 
-This repository (`block/buzz`) is the OSS source for the relay, mobile, CLI, and the deprecated Buzz 0.X desktop app. [block/buzz-app](https://github.com/block/buzz-app) is the OSS source for the Buzz 1.0 desktop and web app. Block's internal builds and deployments live in private repositories.
+This repository (`block/buzz`) holds the relay and the web pages it serves (invite links, repositories, admin), NIP specifications, shared Rust crates and the `buzz` CLI. Buzz's open-source code is split across these repositories:
 
-| Repo | Purpose |
-|------|---------|
-| [block/buzz](https://github.com/block/buzz) | OSS source — relay, mobile app, CLI, agent harness, deprecated Buzz 0.X desktop app |
-| [block/buzz-app](https://github.com/block/buzz-app) | OSS source — Buzz 1.0 desktop and web app; all new desktop feature work |
+| Repo | Holds |
+|------|-------|
+| [block/buzz](https://github.com/block/buzz) | Relay and the web pages it serves (invite links, repositories, admin), NIP specifications, shared Rust crates and the `buzz` CLI |
+| [block/buzz-app](https://github.com/block/buzz-app) | Desktop and web app |
+| [block/buzz-mobile](https://github.com/block/buzz-mobile) | iOS and Android app |
+| [block/buzz-plugins](https://github.com/block/buzz-plugins) | Directory of publicly installable Buzz plugins |
 
-See [RELEASING.md](RELEASING.md) for the desktop release flow and
-[CONTRIBUTING.md § Ecosystem](CONTRIBUTING.md#ecosystem) for contributor
-access information.
+Protocol changes (event kinds, NIPs) start in block/buzz; the apps follow its specs. File issues in the repo that holds the code.
 
 ---
 
@@ -90,7 +88,7 @@ crates/
   buzz-db             # Postgres event store and data access layer
   buzz-auth           # Authentication and authorization
   buzz-pubsub         # Redis pub/sub fan-out, presence, typing indicators
-  buzz-search         # Postgres FTS full-text search
+  buzz-search         # Postgres FTS and OpenSearch message search + indexer
   buzz-audit          # Hash-chain audit log
   buzz-media          # Blossom/S3 media storage
   # Agent surface
@@ -114,7 +112,6 @@ crates/
 
 desktop/              # Buzz 0.X Tauri desktop app (deprecated: new desktop work goes to block/buzz-app)
 web/                  # Browser web client (repo browser, served by the relay)
-mobile/               # Flutter mobile app
 migrations/           # SQL migrations (run at relay startup when BUZZ_AUTO_MIGRATE is on: binary default off, Helm default on; deployments at scale apply them out of band — see docs/database.md)
 schema/               # Desired-state schema (schema/tables/public/ is the declarative schema source)
 scripts/              # Dev tooling
@@ -139,7 +136,8 @@ See CONTRIBUTING.md for full setup details and dependency requirements.
 
 ## Quality Gates
 
-- Run `just ci` before every PR (formatting, lint, static checks, Rust/Tauri/desktop/mobile tests, desktop/web builds; clippy does not cover fmt). For changes limited to `mobile/`, run `just mobile-install mobile-check mobile-test` (plus native checks if native/build files changed).
+- Run `just ci` before every PR (formatting, lint, static checks, Rust/Tauri/desktop tests, desktop/web builds; clippy does not cover fmt). Native code and build-configuration changes also require platform checks.
+- `clippy.toml` bans review-caught raw calls (add new bans + `crates/buzz-relay/src/clippy_ban_witness.rs` witness when fixing a bug class; production opt-outs require `#[expect(clippy::disallowed_methods, reason = "...")]`, never `#[allow]`).
 - Run `just test` (requires Postgres + Redis) when touching `buzz-relay`, `buzz-db`, or `buzz-auth`.
 - Activate Hermit (`. ./bin/activate-hermit`) before running Git, hooks, or toolchains so `./bin` leads `PATH`; never rewrite hook commands to compensate for shell `PATH`. `just setup` / `just hooks` installs `lefthook` pre-commit (`stage_fixed` auto-format; `just fix-all` runs all formatters manually) and `origin/main...HEAD` path-scoped pre-push lanes.
 - **Commit with `git commit -s`.** Required DCO `Signed-off-by` trailer on every commit (`git rebase --signoff` / `git cherry-pick --signoff` included).
@@ -186,7 +184,7 @@ Build with `cargo build --release -p buzz-cli` (`./target/release/buzz`). Auth e
 
 ### PR Screenshots
 
-Never use `buzz upload`, relay media URLs, or third-party image hosts for PR screenshots — always use `scripts/post-screenshots.sh` (and `scripts/check-pr-image-urls.sh` for hand-edited PR markdown). When capturing desktop/mobile screenshots or authoring Playwright screenshot specs (`just desktop-screenshot`, `waitForAnimations`, mock message injection, SHA distinctness gates), read [docs/agent-reference/testing-and-screenshots.md](docs/agent-reference/testing-and-screenshots.md).
+Never use `buzz upload`, relay media URLs, or third-party image hosts for PR screenshots — always use `scripts/post-screenshots.sh` (and `scripts/check-pr-image-urls.sh` for hand-edited PR markdown). When capturing desktop screenshots or authoring Playwright screenshot specs (`just desktop-screenshot`, `waitForAnimations`, mock message injection, SHA distinctness gates), read [docs/agent-reference/testing-and-screenshots.md](docs/agent-reference/testing-and-screenshots.md).
 
 ---
 
@@ -206,7 +204,7 @@ Full gotcha details: [docs/agent-reference/quality-gates-and-gotchas.md](docs/ag
 
 ## Desktop App
 
-> **`desktop/` is deprecated (Buzz 0.X).** New desktop features belong in [block/buzz-app](https://github.com/block/buzz-app); edit `desktop/` here only for 0.X bugfixes or shared-crate compatibility, and never use it as a reference for `mobile/`.
+> **`desktop/` is deprecated (Buzz 0.X).** New desktop features belong in [block/buzz-app](https://github.com/block/buzz-app) (or as a Buzz plugin); edit `desktop/` here only for 0.X bugfixes or shared-crate compatibility (CLI PRs do not need to update `desktop/src-tauri/src/managed_agents/nest_skill.md`).
 
 Use rem-based Tailwind tokens (`text-base`, `text-sm`, `text-xs`, `text-message`, `text-2xs`, `text-3xs`), never hardcoded `px` or arbitrary `text-[...]` literals (`pnpm check:px-text` enforces this). When touching `desktop/`, read [docs/agent-reference/desktop-app.md](docs/agent-reference/desktop-app.md).
 
@@ -216,22 +214,12 @@ Use rem-based Tailwind tokens (`text-base`, `text-sm`, `text-xs`, `text-message`
 
 ---
 
-## Mobile App (Flutter)
-
-`mobile/` is current (Flutter + Riverpod + `flutter_hooks`, `lib/features/` isolated with imports only from `shared/`, `lib/shared/relay/nostr_models.dart` synced with `crates/buzz-core/src/kind.rs`). Never use `StatefulWidget` (use `HookConsumerWidget`/`ConsumerWidget`) or `print()` (`debugPrint()`/structured logging); use `context.colors`, `context.textTheme`, `Grid`, and `Radii`; enforce the **1200 lines/file** ceiling (`just file-size-check`) by splitting into `part` files rather than bumping limits. Run `just mobile-check`, `just mobile-test`, and `just mobile-dev` (worktree-isolated iOS debug identity). When working in `mobile/`, read [docs/agent-reference/mobile-app.md](docs/agent-reference/mobile-app.md).
-
-### Testing Conventions
-
-Write journey-first widget tests driving real widgets, notifiers, and coordinators (including failure/retry steps, semantics, and non-primary inputs), faking only external boundaries (`ProviderScope` overrides), extending existing journeys/tables before adding new tests, and proving every test fails when the guarded code breaks. Full conventions: [docs/agent-reference/mobile-app.md](docs/agent-reference/mobile-app.md#testing-conventions).
-
----
-
 ## See Also
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — setup, code style, PR process, how to add event kinds / CLI subcommands / HTTP endpoints
 - [TESTING.md](TESTING.md) — multi-agent E2E test guide
 - [ARCHITECTURE.md](ARCHITECTURE.md) — system design and component relationships
-- [RELEASING.md](RELEASING.md) — release process: `release-desktop`, `release-relay`, `scripts/mobile-release.sh`, candidate tags, internal builds
+- [RELEASING.md](RELEASING.md) — release process: `release-desktop`, `release-relay`, candidate tags
 - [README.md](README.md) — project overview and quick start
 - Surface & workflow references: [review-proven-rules.md](docs/agent-reference/review-proven-rules.md), [quality-gates-and-gotchas.md](docs/agent-reference/quality-gates-and-gotchas.md), [buzz-cli.md](docs/agent-reference/buzz-cli.md), [testing-and-screenshots.md](docs/agent-reference/testing-and-screenshots.md), [desktop-app.md](docs/agent-reference/desktop-app.md), [mobile-app.md](docs/agent-reference/mobile-app.md)
 
