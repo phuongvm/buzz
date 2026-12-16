@@ -20,7 +20,10 @@ Before planning or reviewing a non-trivial change:
    schema location; keep every migration compatible with the relay that
    is currently deployed; and never make a migration refuse a populated
    table.
-5. Check that the proposed design advances, or at least does not contradict,
+5. For any change to how media is uploaded, resized, served or loaded,
+   read [docs/media-handling.md](docs/media-handling.md) and update it in
+   the same change.
+6. Check that the proposed design advances, or at least does not contradict,
    that product intent. Call out any intentional tension explicitly.
 
 Implementation describes the product today; the vision documents describe the
@@ -41,6 +44,14 @@ Open work in progress as a draft PR; mark ready only when this checklist holds (
 4. **Add `buzz-review-completed` to the PR description** once steps 1–3 hold; if later edits change behavior, remove it and return the PR to draft until redone.
 
 Full checklist prose: [docs/agent-reference/quality-gates-and-gotchas.md](docs/agent-reference/quality-gates-and-gotchas.md#before-opening-a-pr).
+
+If an upgrade requires operator action, add an **Upgrade notes** section to
+the PR before requesting review. Write it for someone running their own Buzz
+instance. State which installations are affected, when operators need to act,
+what they need to do, and how they can verify it is safe to proceed. Link
+public documentation for longer procedures. Keep environment names, internal
+topology, contacts, schedules, and private links in the affected deployment's
+private coordination channel.
 
 ## Reviewing
 
@@ -74,7 +85,7 @@ This repository (`block/buzz`) holds the relay and the web pages it serves (invi
 | [block/buzz-mobile](https://github.com/block/buzz-mobile) | iOS and Android app |
 | [block/buzz-plugins](https://github.com/block/buzz-plugins) | Directory of publicly installable Buzz plugins |
 
-Protocol changes (event kinds, NIPs) start in block/buzz; the apps follow its specs. File issues in the repo that holds the code.
+See [RELEASING.md](RELEASING.md) for the relay release flow. Protocol changes (event kinds, NIPs) start in block/buzz; the apps follow its specs. Every NIP spec lives in block/buzz `docs/nips/`, and its formal models in `docs/formal/nip-<name>/`; never in block/buzz-app or block/buzz-mobile. File issues in the repo that holds the code.
 
 ---
 
@@ -91,10 +102,8 @@ crates/
   buzz-search         # Postgres FTS and OpenSearch message search + indexer
   buzz-audit          # Hash-chain audit log
   buzz-media          # Blossom/S3 media storage
+  buzz-outbox         # Workers for the generic transactional outbox in buzz-db
   # Agent surface
-  buzz-acp            # ACP harness bridging Buzz events to AI agents
-  buzz-agent          # Minimal ACP-compliant agent (non-streaming, tool-calls-as-output)
-  buzz-dev-mcp        # Developer MCP server — shell + file-edit tools
   buzz-persona        # Agent persona packs
   buzz-workflow       # YAML-as-code workflow engine (evalexpr conditions)
   # Clients + interop
@@ -108,9 +117,7 @@ crates/
   buzz-admin          # Operator CLI for relay administration
   buzz-ws-client      # Shared NIP-42 WebSocket client (connect, auth, publish)
   buzz-test-client    # Integration test client and E2E test suite
-  sprig               # All-in-one harness bundling ACP, agent, and dev MCP
 
-desktop/              # Buzz 0.X Tauri desktop app (deprecated: new desktop work goes to block/buzz-app)
 web/                  # Browser web client (repo browser, served by the relay)
 migrations/           # SQL migrations (run at relay startup when BUZZ_AUTO_MIGRATE is on: binary default off, Helm default on; deployments at scale apply them out of band — see docs/database.md)
 schema/               # Desired-state schema (schema/tables/public/ is the declarative schema source)
@@ -136,7 +143,7 @@ See CONTRIBUTING.md for full setup details and dependency requirements.
 
 ## Quality Gates
 
-- Run `just ci` before every PR (formatting, lint, static checks, Rust/Tauri/desktop tests, desktop/web builds; clippy does not cover fmt). Native code and build-configuration changes also require platform checks.
+- Run `just ci` before every PR (formatting, lint, static checks, Rust tests, and the web build; clippy does not cover fmt). Native code and build-configuration changes also require platform checks.
 - `clippy.toml` bans review-caught raw calls (add new bans + `crates/buzz-relay/src/clippy_ban_witness.rs` witness when fixing a bug class; production opt-outs require `#[expect(clippy::disallowed_methods, reason = "...")]`, never `#[allow]`).
 - Run `just test` (requires Postgres + Redis) when touching `buzz-relay`, `buzz-db`, or `buzz-auth`.
 - Activate Hermit (`. ./bin/activate-hermit`) before running Git, hooks, or toolchains so `./bin` leads `PATH`; never rewrite hook commands to compensate for shell `PATH`. `just setup` / `just hooks` installs `lefthook` pre-commit (`stage_fixed` auto-format; `just fix-all` runs all formatters manually) and `origin/main...HEAD` path-scoped pre-push lanes.
@@ -166,25 +173,24 @@ Apply these rules **before writing code**, and check every PR against them durin
 
 - **Nostr-first over new HTTP endpoints**: Buzz's primary API is NIP-29 over WebSocket; HTTP is limited to NIP-11/NIP-05 metadata, generic Nostr bridges (`POST /events`, `POST /query` with automatic NIP-50 `buzz-search` FTS, `POST /count`), `/hooks/{id}` webhooks, Blossom media, git smart HTTP/policy hooks, and health probes (preserving the host-derived community boundary). Model new features as Nostr event kinds in `buzz-core/src/kind.rs` + `buzz-relay` handlers rather than custom JSON endpoints (https://github.com/nostr-protocol/nips).
 - **Channel scoping (`h` vs `d` tags)**: Events *inside* a channel scope with `h` tags (not `e`). Addressable channel descriptors (`kind:39000` metadata, `kind:39001`, `kind:39002` membership) carry the channel ID in `d` (`get_channels` reads `d` on `kind:39002`, excluding system channels unless requested; see [docs/nips/NIP-CL.md](docs/nips/NIP-CL.md)).
-- **Agent operations, workflows & thread counters**: Put agent-facing operations in `buzz-cli` (`client.rs`), separate from `buzz-dev-mcp`. Keep `buzz-workflow` `evalexpr` conditions simple/testable. Update materialized `reply_count` and `descendant_count` on thread root events whenever inserting replies.
+- **Agent operations, workflows & thread counters**: Put agent-facing operations in `buzz-cli` (`client.rs`). Keep `buzz-workflow` `evalexpr` conditions simple/testable. Update materialized `reply_count` and `descendant_count` on thread root events whenever inserting replies.
 - Full pattern details: [docs/agent-reference/quality-gates-and-gotchas.md](docs/agent-reference/quality-gates-and-gotchas.md#key-patterns).
 
 ---
 
 ## Agent CLI (`buzz-cli`)
 
-Build with `cargo build --release -p buzz-cli` (`./target/release/buzz`). Auth env vars (`BUZZ_RELAY_URL`, `BUZZ_PRIVATE_KEY`, `BUZZ_AUTH_TAG`) are auto-injected by `buzz-acp` into managed agents. `--format` is a **global** flag placed before the subcommand (`buzz --format compact channels list`, fallback `BUZZ_OUTPUT_FORMAT`). Exit codes: `0`=ok, `1`=input, `2`=network/relay, `3`=auth, `4`=other, `5`=NIP-33 LWW conflict. When working on `buzz-cli`, deep links (`buzz://message?...`), or `agent` output folding, read [docs/agent-reference/buzz-cli.md](docs/agent-reference/buzz-cli.md) and [crates/buzz-cli/TESTING.md](crates/buzz-cli/TESTING.md).
+Build with `cargo build --release -p buzz-cli` (`./target/release/buzz`). Auth env vars (`BUZZ_RELAY_URL`, `BUZZ_PRIVATE_KEY`, `BUZZ_AUTH_TAG`) are auto-injected by the ACP harness into managed agent subprocesses (set `BUZZ_PRIVATE_KEY` and `BUZZ_RELAY_URL` manually in dev). `--format` is a **global** flag placed before the subcommand (`buzz --format compact channels list`, fallback `BUZZ_OUTPUT_FORMAT`). Exit codes: `0`=ok, `1`=input, `2`=network/relay, `3`=auth, `4`=other, `5`=NIP-33 LWW conflict. When working on `buzz-cli`, deep links (`buzz://message?...`), or `agent` output folding, read [docs/agent-reference/buzz-cli.md](docs/agent-reference/buzz-cli.md) and [crates/buzz-cli/TESTING.md](crates/buzz-cli/TESTING.md).
 
 ---
 
 ## Testing
 
-- `just test-unit` (no infra) and `just test` (Postgres + Redis integration suite; E2E in `crates/buzz-test-client/tests/`).
-- Desktop E2E: `cd desktop && pnpm test:e2e:smoke` (mock bridge) or `pnpm test:e2e:integration` (relay-backed). Always build E2E with `pnpm build:e2e`, never plain `pnpm run build`. See [TESTING.md](TESTING.md).
+- `just test-unit` (no infra) and `just test` (Postgres + Redis integration suite; E2E in `crates/buzz-test-client/tests/`: `e2e_relay.rs`, `e2e_media.rs`, `e2e_media_extended.rs`, `e2e_nostr_interop.rs`). See [TESTING.md](TESTING.md).
 
 ### PR Screenshots
 
-Never use `buzz upload`, relay media URLs, or third-party image hosts for PR screenshots — always use `scripts/post-screenshots.sh` (and `scripts/check-pr-image-urls.sh` for hand-edited PR markdown). When capturing desktop screenshots or authoring Playwright screenshot specs (`just desktop-screenshot`, `waitForAnimations`, mock message injection, SHA distinctness gates), read [docs/agent-reference/testing-and-screenshots.md](docs/agent-reference/testing-and-screenshots.md).
+Never use `buzz upload`, relay media URLs, or third-party image hosts for PR screenshots — always use `scripts/post-screenshots.sh` (and `scripts/check-pr-image-urls.sh` for hand-edited PR markdown). Full PR screenshot & branch cleanup workflow: [docs/agent-reference/testing-and-screenshots.md](docs/agent-reference/testing-and-screenshots.md).
 
 ---
 
@@ -194,9 +200,7 @@ Never use `buzz upload`, relay media URLs, or third-party image hosts for PR scr
 2. **Relay queries must specify `kinds`** — omitting `kinds` triggers the p-gate (`403`).
 3. **`messages search` chooses its own supported kinds** — do not add `--kinds` to it.
 4. **Worktrees: `cd` in the same command** — shell CWD does not persist across tool calls.
-5. **Desktop crate excluded from root workspace** — run `cargo test --manifest-path desktop/src-tauri/Cargo.toml`.
-6. **React render perf: `React.memo` requires all props reference-stable** — depend on `mutation.mutateAsync` (not `useMutation` result objects), cache derived collections via `useStableReference.ts`, and measure lag with DevTools closed.
-7. **`pgschema` omits seed DML and some storage parameters** — `schema/tables/public/<table>.sql` holds only `CREATE TABLE`/`CREATE INDEX`; put unsupported invariants in `scripts/reconcile-schema-after-pgschema.sql` with a live assertion, and always run `./bin/pgschema apply` from repo root so `.pgschemaignore` protects runtime partitions.
+5. **`pgschema` omits seed DML and some storage parameters** — `schema/tables/public/<table>.sql` holds only `CREATE TABLE`/`CREATE INDEX`; put unsupported invariants in `scripts/reconcile-schema-after-pgschema.sql` with a live assertion, and always run `./bin/pgschema apply` from repo root so `.pgschemaignore` protects runtime partitions.
 
 Full gotcha details: [docs/agent-reference/quality-gates-and-gotchas.md](docs/agent-reference/quality-gates-and-gotchas.md).
 
@@ -204,13 +208,9 @@ Full gotcha details: [docs/agent-reference/quality-gates-and-gotchas.md](docs/ag
 
 ## Desktop App
 
-> **`desktop/` is deprecated (Buzz 0.X).** New desktop features belong in [block/buzz-app](https://github.com/block/buzz-app) (or as a Buzz plugin); edit `desktop/` here only for 0.X bugfixes or shared-crate compatibility (CLI PRs do not need to update `desktop/src-tauri/src/managed_agents/nest_skill.md`).
-
-Use rem-based Tailwind tokens (`text-base`, `text-sm`, `text-xs`, `text-message`, `text-2xs`, `text-3xs`), never hardcoded `px` or arbitrary `text-[...]` literals (`pnpm check:px-text` enforces this). When touching `desktop/`, read [docs/agent-reference/desktop-app.md](docs/agent-reference/desktop-app.md).
-
-### Community Switching
-
-`<AppReady key={communityKey} />` remounts React state on community switch, so every module-level singleton holding community-scoped data must register a reset in `resetCommunityState()` (`desktop/src/features/communities/useCommunityInit.ts`). Full contract: [docs/agent-reference/desktop-app.md](docs/agent-reference/desktop-app.md#community-switching).
+The desktop app is not in this repository. It lives in
+[block/buzz-app](https://github.com/block/buzz-app): build, run, and change
+it there.
 
 ---
 
@@ -219,10 +219,6 @@ Use rem-based Tailwind tokens (`text-base`, `text-sm`, `text-xs`, `text-message`
 - [CONTRIBUTING.md](CONTRIBUTING.md) — setup, code style, PR process, how to add event kinds / CLI subcommands / HTTP endpoints
 - [TESTING.md](TESTING.md) — multi-agent E2E test guide
 - [ARCHITECTURE.md](ARCHITECTURE.md) — system design and component relationships
-- [RELEASING.md](RELEASING.md) — release process: `release-desktop`, `release-relay`, candidate tags
+- [RELEASING.md](RELEASING.md) — release process: `release-relay`
 - [README.md](README.md) — project overview and quick start
-- Surface & workflow references: [review-proven-rules.md](docs/agent-reference/review-proven-rules.md), [quality-gates-and-gotchas.md](docs/agent-reference/quality-gates-and-gotchas.md), [buzz-cli.md](docs/agent-reference/buzz-cli.md), [testing-and-screenshots.md](docs/agent-reference/testing-and-screenshots.md), [desktop-app.md](docs/agent-reference/desktop-app.md), [mobile-app.md](docs/agent-reference/mobile-app.md)
-
-### Mention editor contract
-
-Autocomplete inserts the registered full label + separator (only settlement advances the caret; respect internal spaces and `ArrowLeft`/click). Selected labels bind exact identity keys; ambiguous manual names must fail visibly without clearing drafts or fanning out across shared names ([docs/mention-editor.md](docs/mention-editor.md), [quality-gates-and-gotchas.md](docs/agent-reference/quality-gates-and-gotchas.md#mention-editor-contract)).
+- Surface & workflow references: [review-proven-rules.md](docs/agent-reference/review-proven-rules.md), [quality-gates-and-gotchas.md](docs/agent-reference/quality-gates-and-gotchas.md), [buzz-cli.md](docs/agent-reference/buzz-cli.md), [testing-and-screenshots.md](docs/agent-reference/testing-and-screenshots.md)

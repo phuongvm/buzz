@@ -59,6 +59,7 @@ async fn fixture() -> Fixture {
                 stage: "delete_owned_community".into(),
                 community: Some(*community.as_uuid()),
                 inputs: json!({"target": target, "community": item}),
+                warning: None,
             }))
         })
         .await
@@ -87,6 +88,7 @@ fn media(endpoint: String) -> Arc<MediaStorage> {
             max_image_bytes: 1,
             max_gif_bytes: 1,
             max_video_bytes: 1,
+            max_video_duration_secs: 1800,
             max_file_bytes: 1,
             public_base_url: "http://localhost/media".into(),
             upload_records_enabled: false,

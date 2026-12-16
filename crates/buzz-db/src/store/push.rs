@@ -345,7 +345,7 @@ pub async fn accept_lease_event(
     let created_at = DateTime::from_timestamp(version.source_created_at, 0)
         .ok_or(crate::DbError::InvalidTimestamp(version.source_created_at))?;
     if let Err(error) = sqlx::query(
-        "INSERT INTO events (community_id,id,pubkey,created_at,kind,tags,content,sig,received_at,channel_id,d_tag)          VALUES ($1,$2,$3,$4,30350,$5,$6,$7,now(),NULL,$8)",
+        "INSERT INTO events (community_id,id,pubkey,created_at,kind,tags,content,sig,received_at,channel_id,d_tag)          VALUES ($1,$2,$3,$4,30350,$5,$6,$7,now(),'00000000-0000-0000-0000-000000000000'::uuid,$8)",
     )
     .bind(community.as_uuid())
     .bind(event.id.as_bytes().as_slice())
@@ -1277,7 +1277,9 @@ pub async fn author_admitted(
                     SELECT 1 FROM community_bans b \
                     WHERE b.community_id = $1 AND b.pubkey IN (SELECT pubkey FROM principals) \
                       AND b.banned AND (b.ban_expires_at IS NULL OR b.ban_expires_at > now())) \
-            AND (NOT $3 OR EXISTS ( \
+            AND (NOT ($3 OR COALESCE(( \
+                    SELECT require_relay_membership FROM communities WHERE id = $1), true)) \
+                 OR EXISTS ( \
                     SELECT 1 FROM relay_members rm \
                     WHERE rm.community_id = $1 AND rm.pubkey IN ( \
                         SELECT encode(p.pubkey, 'hex') FROM principals p \
@@ -1447,7 +1449,7 @@ fn row_to_claimed_wake(row: sqlx::postgres::PgRow) -> Result<ClaimedWake> {
         id: row.try_get("id")?,
         claim_id: row.try_get("claim_id")?,
         event_id: row.try_get("event_id")?,
-        channel_id: row.try_get("channel_id")?,
+        channel_id: crate::channel_from_db(row.try_get("channel_id")?),
         author: row.try_get("author")?,
         installation_id: row.try_get("installation_id")?,
         lease_generation: row.try_get("lease_generation")?,
@@ -1973,12 +1975,26 @@ mod postgres_tests {
         query.kinds = Some(vec![30_350]);
         query.authors = Some(vec![keys.public_key().to_bytes().to_vec()]);
         query.d_tag = Some("install".to_string());
+        query.reader = Some(keys.public_key().to_bytes().to_vec());
         query.limit = Some(1);
         let events = crate::event::query_events(&pool, &query)
             .await
             .expect("query lease");
         let ids: Vec<_> = events.iter().map(|e| e.event.id).collect();
         assert_eq!(ids, vec![inactive.id]);
+
+        // The lease events are home rows: the writer stores the home id, not
+        // NULL, and the reader above still returns them as channel-less.
+        let stored: Vec<Option<Uuid>> = sqlx::query_scalar(
+            "SELECT channel_id FROM events WHERE community_id = $1 AND kind = 30350",
+        )
+        .bind(community.as_uuid())
+        .fetch_all(&pool)
+        .await
+        .expect("read stored lease channels");
+        assert_eq!(stored.len(), 2);
+        assert!(stored.iter().all(|c| *c == Some(crate::HOME_CHANNEL_ID)));
+        assert!(events.iter().all(|e| e.channel_id.is_none()));
     }
 
     #[tokio::test]
@@ -3245,5 +3261,45 @@ mod postgres_tests {
         .await
         .expect("count post-activation message jobs");
         assert_eq!(queued, 1);
+    }
+
+    /// Claim and send-time revalidation read the wake's event channel; a
+    /// stored home id is no channel.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn wake_reads_home_event_as_no_channel() {
+        let pool = setup_pool().await;
+        let community = make_community(&pool).await;
+        let author = [21; 32];
+        let event = [22; 32];
+        activate(&pool, community, &author, "install", &[23; 32], 1).await;
+        let id = enqueue_one(&pool, community, &author, &event, 1).await;
+        sqlx::query("UPDATE events SET channel_id = $3 WHERE community_id = $1 AND id = $2")
+            .bind(community.as_uuid())
+            .bind(event.as_slice())
+            .bind(crate::HOME_CHANNEL_ID)
+            .execute(&pool)
+            .await
+            .expect("store the home id");
+
+        let claim = claim_due_wakes(
+            &pool,
+            community,
+            1,
+            Utc::now() + chrono::Duration::minutes(1),
+        )
+        .await
+        .expect("claim")
+        .pop()
+        .expect("claimed job");
+        assert_eq!(claim.id, id);
+        assert_eq!(claim.channel_id, None);
+        match revalidate_wake_for_send(&pool, community, id, claim.claim_id)
+            .await
+            .expect("revalidate")
+        {
+            RevalidateWakeOutcome::Deliver(wake) => assert_eq!(wake.channel_id, None),
+            other => panic!("expected delivery, got {other:?}"),
+        }
     }
 }

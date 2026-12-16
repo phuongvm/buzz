@@ -473,8 +473,10 @@ async fn mint_invite_inner(
 
     let (expiry, max_uses) = validate_mint_request(&request)?;
     if matches!(expiry, InviteExpiry::Never)
-        && state.config.require_relay_membership
         && !request.confirm_never_expires
+        && crate::members_only::for_tenant(state, &tenant)
+            .await
+            .map_err(|e| internal_error(&e))?
     {
         return Err(api_error(StatusCode::FORBIDDEN, NEVER_EXPIRES_REFUSAL));
     }
@@ -934,7 +936,7 @@ mod postgres_tests {
                 .ok()?,
         );
         let audit = buzz_audit::AuditService::new(buzz_db::AuditLog::from_pool(pool.clone()));
-        let auth = buzz_auth::AuthService::new(config.auth.clone());
+        let auth = buzz_auth::AuthService::new();
         let search = buzz_search::SearchService::new(buzz_db::SearchStore::from_pool(pool.clone()));
         let workflow_engine = Arc::new(buzz_workflow::WorkflowEngine::new(
             db.clone(),
