@@ -110,10 +110,12 @@ pub const RETAINED: &[i32] = &[30617, 30618, 40100];
 pub const NOT_DELETED: &[i32] = &[
     // Repository governance and NIP-34 patches, pull requests, issues, statuses.
     9060, 9061, 9062, 1617, 1618, 1619, 1621, 1630, 1631, 1632, 1633,
-    // Channel and community administration and moderation commands.
-    9000, 9001, 9002, 9005, 9008, 9050, 9030, 9031, 9032, 9033, 9040, 9041, 9042, 9043, 9044,
+    // Channel administration and moderation commands.
+    9000, 9001, 9002, 9005, 9008, 9050, 9040, 9041, 9042, 9043, 9044,
     // Huddle lifecycle and guidelines.
     48100, 48101, 48102, 48103, 48106,
+    // Community administration commands: membership, roles, workspace profile and grants.
+    9030, 9031, 9032, 9033, 9034,
     // Artifacts, and NIP-59 gift wraps (signed by a one-time key, not the user).
     45010, 1059,
 ];
@@ -123,9 +125,14 @@ pub const NOT_DELETED: &[i32] = &[
 /// account cleanup deletes.
 pub const STORED_ELSEWHERE: &[i32] = &[1984, 42000];
 
+/// Signed management commands accepted only by their dedicated endpoint.
+/// Community trust and expiring replay receipts live outside `events`.
+pub const MANAGEMENT_ONLY: &[i32] = &[9037, 9038];
+
 /// Ephemeral kinds (NIP-01: 20000–29999). The relay never stores them.
 pub const NOT_STORED: &[i32] = &[
-    20001, 20002, 20003, 22242, 24134, 24200, 24242, 24243, 24245, 24810, 27235, 28936,
+    20001, 20002, 20003, 22242, 24134, 24200, 24242, 24243, 24245, 24260, 24810, 27235, 27236,
+    28936,
 ];
 
 /// Unregistered kinds that old data can still hold. Content deletes them.
@@ -179,6 +186,7 @@ mod tests {
             ("RETAINED", RETAINED),
             ("NOT_DELETED", NOT_DELETED),
             ("STORED_ELSEWHERE", STORED_ELSEWHERE),
+            ("MANAGEMENT_ONLY", MANAGEMENT_ONLY),
             ("NOT_STORED", NOT_STORED),
             ("RELAY_SIGNED", RELAY_SIGNED),
         ];

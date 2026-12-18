@@ -945,31 +945,33 @@ pub(crate) async fn search_profile_names(
 }
 
 /// Joins `fields.name` and `fields.display_name` for the kind:0 `e.content`.
-/// A field is NULL unless the content is a JSON object and the field is a
-/// string.
+/// A field is NULL unless the content is framed as a JSON object within the
+/// nesting bound and the field carries a JSON string literal.
 ///
-/// Content is any text the signer chose, and some of it must have no names
-/// rather than fail the whole search:
-/// - Valid JSON that cannot become jsonb, such as `\u0000`, a lone surrogate
-///   or a huge number. `pg_input_is_valid` rejects it.
-/// - Nesting deep enough to exhaust PostgreSQL's recursive JSON parser (about
-///   ten thousand levels at the default `max_stack_depth`). That raises an
-///   error `pg_input_is_valid` does not catch, so content with more than 4096
-///   `[` and `{` is never parsed. The count bounds the depth; ingest already
-///   rejects kind:0 content nested deeper than 128 levels. The bound assumes
-///   the default 2 MB `max_stack_depth`; well below that, content stored
-///   outside ingest with fewer than 4096 levels can still fail the search.
+/// Content is any text the signer chose, and malformed or uncastable payloads
+/// must yield NULL names rather than fail the whole search (BUZZ-INV-6, PG15 +
+/// PG17 compatible without SQL functions/triggers):
+/// - Never calls PG16-only validators or casts untrusted `e.content` to
+///   `json`/`jsonb` (which raises 22P02 on PG15 for malformed JSON, `\u0000`,
+///   lone surrogates, or out-of-range numbers).
+/// - Bounds `[` and `{` nesting at 4096 before regex evaluation (ingest already
+///   rejects kind:0 content nested deeper than 128 levels) and requires outer
+///   `{...}` object framing.
 ///
-/// `OFFSET 0` keeps the planner from copying the parse into each use of `doc`.
-const PROFILE_NAME_FIELDS: &str = " CROSS JOIN LATERAL (SELECT CASE \
-     WHEN length(e.content) - length(translate(e.content, '[{', '')) > 4096 THEN NULL \
-     WHEN pg_input_is_valid(e.content, 'jsonb') THEN e.content::jsonb END AS doc \
-     OFFSET 0) AS profile \
-     CROSS JOIN LATERAL (SELECT \
-     CASE WHEN jsonb_typeof(profile.doc -> 'name') = 'string' \
-     THEN profile.doc ->> 'name' END AS name, \
-     CASE WHEN jsonb_typeof(profile.doc -> 'display_name') = 'string' \
-     THEN profile.doc ->> 'display_name' END AS display_name) AS fields";
+/// `OFFSET 0` keeps the planner from duplicating the framing guard and regex
+/// extraction across downstream `names` columns.
+const PROFILE_NAME_FIELDS: &str = r#" CROSS JOIN LATERAL (SELECT
+     (length(e.content) - length(translate(e.content, '[{', '')) <= 4096
+      AND btrim(e.content, E' \t\r\n') LIKE '{%}') AS framed_object
+     OFFSET 0) AS profile
+     CROSS JOIN LATERAL (SELECT
+     CASE WHEN profile.framed_object
+          THEN substring(e.content FROM '"name"[ \t\r\n]*:[ \t\r\n]*"((?:[^"\\]|\\.)*)"')
+     END AS name,
+     CASE WHEN profile.framed_object
+          THEN substring(e.content FROM '"display_name"[ \t\r\n]*:[ \t\r\n]*"((?:[^"\\]|\\.)*)"')
+     END AS display_name
+     OFFSET 0) AS fields"#;
 
 /// Name tags of a relay-signed kind:30382 verified profile.
 const VERIFIED_NAME_TAGS: [&str; 3] = ["display_name", "username", "full_name"];
@@ -1099,6 +1101,67 @@ mod tests {
         let long = "x".repeat(SEARCH_TEXT_MAX_CHARS + 10);
         let cleaned = normalized_search_text(&long).expect("non-empty");
         assert_eq!(cleaned.chars().count(), SEARCH_TEXT_MAX_CHARS);
+    }
+
+    /// BUZZ-INV-6 (PG15+PG17 compatibility): Intel NUC runs PostgreSQL 15, where
+    /// PG16-only `pg_input_is_valid` / `IS JSON` do not exist and casting
+    /// untrusted `e.content::jsonb` raises 22P02 on malformed JSON, `\u0000`,
+    /// or lone surrogates.
+    ///
+    /// Documented PG15 regex trade-offs until NUC migrates off PG15:
+    /// 1. `\uXXXX` unicode escape sequences remain un-unescaped text (kind:0
+    ///    Nostr profile names are UTF-8 literals already tokenized by
+    ///    `e.search_tsv`).
+    /// 2. An embedded `"name":"..."` or `"display_name":"..."` key substring
+    ///    inside an earlier JSON string value (e.g. `"about"`) can match first,
+    ///    bounded by the outer `e.search_tsv @@ search_query.query` index guard.
+    #[test]
+    fn profile_name_fields_is_pg15_compatible_without_pg16_validator() {
+        let upper = PROFILE_NAME_FIELDS.to_ascii_uppercase();
+        assert!(
+            !PROFILE_NAME_FIELDS.contains("pg_input_is_valid"),
+            "PROFILE_NAME_FIELDS must not use PG16 validator: {PROFILE_NAME_FIELDS}"
+        );
+        assert!(
+            !PROFILE_NAME_FIELDS.contains("pg_input_error_info"),
+            "PROFILE_NAME_FIELDS must not use PG16 validator: {PROFILE_NAME_FIELDS}"
+        );
+        assert!(
+            !PROFILE_NAME_FIELDS.contains("::jsonb") && !PROFILE_NAME_FIELDS.contains("::json"),
+            "PROFILE_NAME_FIELDS must not cast untrusted e.content to json/jsonb on PG15: {PROFILE_NAME_FIELDS}"
+        );
+        assert!(
+            !upper.contains("IS JSON") && !upper.contains("IS NOT JSON"),
+            "PROFILE_NAME_FIELDS must not use PG16 IS JSON predicates: {PROFILE_NAME_FIELDS}"
+        );
+        assert!(
+            PROFILE_NAME_FIELDS.starts_with(" CROSS JOIN LATERAL ("),
+            "PROFILE_NAME_FIELDS must preserve leading space and LATERAL join: {PROFILE_NAME_FIELDS}"
+        );
+        assert!(
+            PROFILE_NAME_FIELDS.contains("length(e.content) - length(translate(e.content, '[{', '')) <= 4096"),
+            "PROFILE_NAME_FIELDS must preserve nesting depth guard: {PROFILE_NAME_FIELDS}"
+        );
+        assert!(
+            PROFILE_NAME_FIELDS.contains(r#"btrim(e.content, E' \t\r\n') LIKE '{%}'"#),
+            "PROFILE_NAME_FIELDS must require JSON object framing: {PROFILE_NAME_FIELDS}"
+        );
+        assert!(
+            PROFILE_NAME_FIELDS.contains(
+                r#"substring(e.content FROM '"name"[ \t\r\n]*:[ \t\r\n]*"((?:[^"\\]|\\.)*)"')"#
+            ),
+            "PROFILE_NAME_FIELDS must extract string name with valid PG15 ARE escapes: {PROFILE_NAME_FIELDS}"
+        );
+        assert!(
+            PROFILE_NAME_FIELDS.contains(
+                r#"substring(e.content FROM '"display_name"[ \t\r\n]*:[ \t\r\n]*"((?:[^"\\]|\\.)*)"')"#
+            ),
+            "PROFILE_NAME_FIELDS must extract string display_name with valid PG15 ARE escapes: {PROFILE_NAME_FIELDS}"
+        );
+        assert!(
+            PROFILE_NAME_FIELDS.ends_with(") AS fields"),
+            "PROFILE_NAME_FIELDS must expose the `fields` lateral alias for push_name_columns: {PROFILE_NAME_FIELDS}"
+        );
     }
 }
 

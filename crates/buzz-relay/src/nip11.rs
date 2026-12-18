@@ -310,6 +310,8 @@ impl RelayInfo {
             // or nothing changes. A relay without it ignores or refuses the
             // tag, so a client checks this before sending it.
             "buzz-dm-agents".to_string(),
+            // kind:9034 community grants (NOSTR.md, Community maintainers).
+            "buzz-community-maintainers".to_string(),
         ];
         if advertise_search_has {
             // Bridge `/query` search accepts `search_has: ["link" | "media" |
@@ -576,6 +578,16 @@ pub(crate) async fn nip11_document(
                 max_intents: MAX_INTENTS,
                 eligible_kinds: ELIGIBLE_KINDS,
             });
+            // An addition to version 2 is named here, only where `buzz_v1`
+            // is served (`docs/buzz-v1-activity.md`).
+            info.supported_extensions
+                .get_or_insert_default()
+                .push("buzz-v1-thread-follow".to_owned());
+            if state.config.buzz_v1_read_state_signal_enabled {
+                info.supported_extensions
+                    .get_or_insert_default()
+                    .push(crate::api::buzz_v1::READ_STATE_SIGNAL_EXTENSION.to_string());
+            }
         }
         if state.config.membership_snapshot_enabled {
             info.membership_snapshot = Some(serde_json::json!({
