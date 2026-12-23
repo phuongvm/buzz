@@ -72,7 +72,23 @@ private coordination channel.
 
 ## Open-source boundary
 
-This repository is public (`block/buzz`). Never commit Block-internal values or functionality: `bb-block` hosts (`block.builderlab.xyz`, `buzz.block.builderlab.xyz`, `*.communities.block.xyz`), private GitHub orgs/repos, org SSH users, internal hosts, cloud accounts/IAM roles/buckets, internal ticket keys, `go/` links, internal Slack channels, or real employees' names/personal setups (public Builderlab `app.builderlab.xyz` / `*.communities.builderlab.xyz` is fine; use `example.org` / `example-org` / fictional names in tests and docs). Every feature and extension point here must be generic across operators/distributors — distributor-specific settings or Block-only features belong in external release/deployment config or private plugins without naming or special-casing any organization. The same applies to issues, PR text, commit messages, and reviews (no quotes, links, or attributions from internal discussions). Violations are blocking review findings. Full boundary guidance: [docs/agent-reference/quality-gates-and-gotchas.md](docs/agent-reference/quality-gates-and-gotchas.md#open-source-boundary).
+This repository is public. Never commit values that only make sense inside Block: the employee-only bb-block community and its hosts (`block.builderlab.xyz`, `buzz.block.builderlab.xyz`, `*.communities.block.xyz`), private GitHub organizations or repositories, organization-specific SSH users, internal hosts, cloud accounts, IAM roles or buckets, internal ticket keys, `go/` links, internal Slack channels, or real employees' names and personal setups. Public Builderlab (`app.builderlab.xyz`, `*.communities.builderlab.xyz`) is supported and fine.
+
+Distributor-specific values belong in the relevant release configuration: build-time settings for clients and deployment configuration for the relay. If a setting is missing, add a generic one; never hardcode a Block-only value or special-case a host or organization.
+
+The rule covers functionality, not only identifiers. Every feature here must be generic: useful to any operator or distributor, with no knowledge of one company's internal services, workflows or identity setup. Functionality that only serves Block lives in Block's private repositories (release builds, deployment configuration, private plugins) and reaches this code only through generic settings or documented extension points that never name, detect or special-case a specific organization, plugin or service. Review judges a change's purpose and approach, not just its strings.
+
+Tests, fixtures, docs, and examples use example values (`example.org`, `example-org`, fictional names).
+
+These restrictions also apply to issues, PR text, commit messages and reviews. Keep quotes, attributions and links from internal discussions private except as described below.
+
+**Buzz citations.** As an exception to the rules above, public PR descriptions, GitHub comments and reviews, and checked-in documentation may cite Buzz messages, threads and artifacts using `buzz://` URLs containing only opaque IDs, such as channel UUIDs and event IDs. The citation may carry over when GitHub copies the PR description into a squash commit.
+
+If an artifact URL requires anything beyond opaque IDs, such as a project slug or community host, cite the Buzz message that shared it instead. Keep private content, internal hosts and access tokens out of citations. Show the full URL in inline code because GitHub strips `buzz://` destinations from Markdown links. Explain the relevant context for readers without access.
+
+The team discussed this exception in `buzz://message?channel=dcbc45d2-e9cc-45b3-940b-568dd06652ff&id=4ecc1e7d704937a87f45bc30935ba7a407f2ac16b2a73dc30db06dbf48fdb8a9`.
+
+Reviewers treat a violation as a blocking finding.
 
 ## Where Buzz lives
 
