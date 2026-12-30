@@ -225,8 +225,11 @@ pub enum RemoveOtherDecision {
     /// An active non-elevated member. The caller checks whether they own the
     /// target agent or have an active admin delegation.
     CheckAgentOwner,
-    /// Not an active member, a writer (who may only leave), or a non-owner
-    /// removing an owner. Denied even when the actor owns the target agent.
+    /// An admin or member removing an owner. Allowed only when the actor is
+    /// the target agent's verified owner; an admin delegation is not enough.
+    CheckOwnsOwnerAgent,
+    /// Not an active member, a writer (who may only leave), or a guest or bot
+    /// removing an owner.
     Deny,
 }
 
@@ -234,33 +237,26 @@ pub enum RemoveOtherDecision {
 ///
 /// `relay_role` is the actor's community-wide `relay_members` role, if any.
 /// Relay owners/admins have community-wide authority over non-owner targets,
-/// including DMs where every participant is a plain member. A channel owner is
-/// still required to remove another channel owner.
+/// including DMs where every participant is a plain member. Removing a channel
+/// owner still requires another channel owner, or an active channel admin or
+/// member who is the target agent's verified owner.
 pub fn classify_remove_other(
     members: &[MemberRecord],
     actor: &[u8],
     target: &[u8],
     relay_role: Option<&str>,
 ) -> RemoveOtherDecision {
-    if members
+    let target_is_owner = members
         .iter()
-        .any(|m| m.pubkey == target && m.role == "owner")
-        && !members.iter().any(|m| m.pubkey == actor && m.role == "owner")
-    {
-        return RemoveOtherDecision::Deny;
-    }
-    if matches!(relay_role, Some("owner") | Some("admin")) {
+        .any(|m| m.pubkey == target && m.role == "owner");
+    if !target_is_owner && matches!(relay_role, Some("owner") | Some("admin")) {
         return RemoveOtherDecision::Allow;
     }
     match members.iter().find(|m| m.pubkey == actor) {
-        Some(m)
-            if m.role != "owner"
-                && members
-                    .iter()
-                    .any(|m| m.pubkey == target && m.role == "owner") =>
-        {
-            RemoveOtherDecision::Deny
-        }
+        Some(m) if m.role != "owner" && target_is_owner => match m.role.as_str() {
+            "admin" | "member" => RemoveOtherDecision::CheckOwnsOwnerAgent,
+            _ => RemoveOtherDecision::Deny,
+        },
         Some(m) if m.role == "owner" || m.role == "admin" => RemoveOtherDecision::Allow,
         // A writer may leave, not remove anyone, even an agent it owns.
         Some(m) if m.role == "writer" => RemoveOtherDecision::Deny,
@@ -1004,7 +1000,7 @@ mod tests {
     /// database read the caller performs.
     #[test]
     fn remove_other_table() {
-        use RemoveOtherDecision::{Allow, CheckAgentOwner, Deny};
+        use RemoveOtherDecision::{Allow, CheckAgentOwner, CheckOwnsOwnerAgent, Deny};
 
         let cases: &[RemoveOtherCase] = &[
             // Channel owners manage any target; channel admins manage non-owners.
@@ -1013,9 +1009,22 @@ mod tests {
             (&[(1, "owner"), (2, "member")], 1, 2, None, Allow),
             (&[(1, "admin"), (2, "member")], 1, 2, None, Allow),
             (&[(1, "admin"), (2, "admin")], 1, 2, None, Allow),
-            // Owner targets never fall through to the agent-owner exception.
-            (&[(1, "admin"), (2, "owner"), (3, "owner")], 1, 2, None, Deny),
-            (&[(1, "member"), (2, "owner")], 1, 2, None, Deny),
+            // An admin or member may remove an owner only as its agent's
+            // owner; a guest or bot never may.
+            (
+                &[(1, "admin"), (2, "owner"), (3, "owner")],
+                1,
+                2,
+                None,
+                CheckOwnsOwnerAgent,
+            ),
+            (
+                &[(1, "member"), (2, "owner")],
+                1,
+                2,
+                None,
+                CheckOwnsOwnerAgent,
+            ),
             (&[(1, "guest"), (2, "owner")], 1, 2, None, Deny),
             (&[(1, "bot"), (2, "owner")], 1, 2, None, Deny),
             // A writer may leave, not remove anyone, even an agent it owns.
@@ -1030,17 +1039,28 @@ mod tests {
             (&[(1, "guest"), (2, "bot")], 1, 2, None, CheckAgentOwner),
             (&[(1, "bot"), (2, "bot")], 1, 2, None, CheckAgentOwner),
             // Relay owner/admin has community-wide authority over non-owners,
-            // including plain-member DMs; it does not bypass owner protection.
+            // including plain-member DMs; it does not bypass owner protection,
+            // while preserving CheckOwnsOwnerAgent when the actor is an active
+            // channel admin or member.
             (&[(1, "member"), (2, "member")], 1, 2, Some("owner"), Allow),
             (&[(1, "member"), (2, "member")], 1, 2, Some("admin"), Allow),
+            (&[(1, "member"), (2, "member")], 9, 2, Some("owner"), Allow),
             (
                 &[(1, "member"), (2, "owner"), (3, "owner")],
+                1,
+                2,
+                Some("owner"),
+                CheckOwnsOwnerAgent,
+            ),
+            (
+                &[(1, "guest"), (2, "owner"), (3, "owner")],
                 1,
                 2,
                 Some("owner"),
                 Deny,
             ),
             (&[(1, "member"), (2, "owner")], 9, 2, Some("admin"), Deny),
+            (&[(1, "member"), (2, "owner")], 9, 2, Some("owner"), Deny),
             // A plain relay member adds no community-wide authority.
             (
                 &[(1, "member"), (2, "bot")],
